@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Wumpus World - Live Server (randomized)</title>
+  <!-- Simple CSS to replace Tailwind so this runs without extra setup -->
+  <style>
+    :root {
+      --bg: #f3f4f6;
+      --card: #ffffff;
+      --muted: #6b7280;
+      --accent: #111827;
+    }
+    body { font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial; margin:0; padding:20px; background:var(--bg); color:var(--accent); }
+    .container { max-width: 1100px; margin: 0 auto; }
+    h1 { margin:0 0 12px 0; font-size:20px; }
+    .topbar { display:flex; gap:12px; align-items:center; margin-bottom:12px; }
+    .grid-wrap { display:flex; gap:18px; }
+    .board { background:var(--card); padding:12px; border-radius:10px; box-shadow:0 1px 4px rgba(0,0,0,0.05); }
+    .board-grid { display:grid; grid-template-columns: repeat(4,72px); grid-auto-rows:72px; gap:6px; }
+    .cell { border:1px solid #e6e6e6; background:#f8fafc; display:flex; align-items:center; justify-content:center; font-weight:600; border-radius:6px; }
+    .cell.revealed { background:#ffffff; }
+    .legend { font-size:12px; color:var(--muted); margin-top:8px; }
+    .controls { width: 360px; background:var(--card); padding:12px; border-radius:10px; box-shadow:0 1px 4px rgba(0,0,0,0.05); }
+    .controls .btn { padding:8px 10px; border-radius:6px; border:1px solid #e6e6e6; background:#fff; cursor:pointer; margin:4px; }
+    .status { margin-top:8px; font-size:14px; }
+    .sensor-badge { display:inline-block; padding:6px 8px; border-radius:6px; margin-right:6px; background:#f3f4f6; font-weight:700; }
+    .sensor-true { background:#fde68a; } /* glitter */ 
+    .sensor-stench { background:#fecaca; } /* stench */
+    .sensor-breeze { background:#bfdbfe; } /* breeze */
+    .small { font-size:12px; color:var(--muted); }
+    .muted { color:var(--muted); }
+    .top-info { margin-left:auto; display:flex; gap:10px; align-items:center; font-size:14px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Wumpus World — Live Server Demo (randomized)</h1>
+    <div class="topbar">
+      <div class="muted">4×4 grid • Agent starts at (1,1) facing EAST</div>
+      <div class="top-info">
+        <div>Score: <strong id="score">0</strong></div>
+        <div>Arrows: <strong id="arrows">1</strong></div>
+        <div>Alive: <strong id="alive">Yes</strong></div>
+      </div>
+    </div>
+
+    <div id="root"></div>
+  </div>
+
+  <!-- React + ReactDOM (UMD builds) -->
+  <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <!-- Babel standalone for JSX in the browser (fine for demo) -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <!-- App (JSX) -->
+  <script type="text/babel">
+    const { useState, useEffect } = React;
+
+    const DIRS = ["EAST","SOUTH","WEST","NORTH"];
+
+    function inBounds(x,y){ return x>=0 && x<4 && y>=0 && y<4; }
+    function addDir([x,y], dirIndex, steps=1){
+      const dir = DIRS[dirIndex];
+      if(dir==="EAST") return [x+steps, y];
+      if(dir==="WEST") return [x-steps, y];
+      if(dir==="NORTH") return [x, y+steps];
+      if(dir==="SOUTH") return [x, y-steps];
+      return [x,y];
+    }
+
+    function createEmptyGrid(){
+      const g = [];
+      for(let y=0;y<4;y++){
+        const row=[];
+        for(let x=0;x<4;x++) row.push({ pit:false, wumpus:false, gold:false, revealed:false });
+        g.push(row);
+      }
+      return g;
+    }
+
+    // NEW: place exactly 3 pits, 1 wumpus, 1 gold in distinct random places (never at start [0,0])
+    function placeFeaturesRandom() {
+      const g = createEmptyGrid();
+      // build list of free positions excluding start (0,0)
+      const free = [];
+      for(let y=0;y<4;y++){
+        for(let x=0;x<4;x++){
+          if(x===0 && y===0) continue; // skip start cell
+          free.push([x,y]);
+        }
+      }
+      // Fisher-Yates shuffle
+      for(let i=free.length-1;i>0;i--){
+        const j = Math.floor(Math.random() * (i+1));
+        const tmp = free[i]; free[i] = free[j]; free[j] = tmp;
+      }
+      // pick first 5 positions: 3 pits, 1 wumpus, 1 gold
+      const chosen = free.slice(0, 5);
+      // assign pits to chosen[0..2]
+      for(let i=0;i<3;i++){
+        const [px,py] = chosen[i];
+        g[py][px].pit = true;
+      }
+      // assign wumpus to chosen[3]
+      const [wx,wy] = chosen[3];
+      g[wy][wx].wumpus = true;
+      // assign gold to chosen[4]
+      const [gx,gy] = chosen[4];
+      g[gy][gx].gold = true;
+
+      // ensure start safe (redundant because we excluded it, but keep it)
+      g[0][0].pit = false; g[0][0].wumpus = false; g[0][0].gold = false;
+      return g;
+    }
+
+    function WumpusApp(){
+      // new random board each page load
+      const [grid, setGrid] = useState(() => placeFeaturesRandom());
+      const [agent, setAgent] = useState({ pos:[0,0], dir:0 }); // dir 0 = EAST
+      const [score, setScore] = useState(0);
+      const [alive, setAlive] = useState(true);
+      const [wumpusAlive, setWumpusAlive] = useState(true);
+      const [arrows, setArrows] = useState(1);
+      const [hasGold, setHasGold] = useState(false);
+      const [message, setMessage] = useState("Ready.");
+
+      useEffect(()=>{ revealCell(0,0); }, []);
+
+      function revealCell(x,y){
+        setGrid(g => {
+          const ng = g.map(row => row.map(c => ({ ...c })));
+          if(inBounds(x,y)) ng[y][x].revealed = true;
+          return ng;
+        });
+      }
+
+      function sensorsAt(pos){
+        const [x,y] = pos;
+        let stench=false, breeze=false, glitter=false;
+        const neigh = [[x+1,y],[x-1,y],[x,y+1],[x,y-1]];
+        for(const [nx,ny] of neigh){
+          if(!inBounds(nx,ny)) continue;
+          const cell = grid[ny][nx];
+          if(cell.wumpus && wumpusAlive) stench = true;
+          if(cell.pit) breeze = true;
+          if(cell.gold) glitter = true;
+        }
+        return { stench, breeze, glitter };
+      }
+
+      function die(reason="died"){
+        setAlive(false);
+        setScore(s => s - 1000);
+        setMessage(`Agent died (${reason}). -1000`);
+      }
+
+      function moveTo(nx,ny){
+        if(!inBounds(nx,ny)){
+          setMessage("Bump! Can't move off the grid.");
+          return;
+        }
+        setAgent(a => ({ ...a, pos:[nx,ny]}));
+        revealCell(nx,ny);
+        const cell = grid[ny][nx];
+        if(cell.pit){ die("fell into a pit"); return; }
+        if(cell.wumpus && wumpusAlive){ die("encountered a live Wumpus"); return; }
+        setMessage(`Moved to (${nx+1}, ${ny+1}).`);
+      }
+
+      function forward(){
+        if(!alive) return;
+        const [x,y] = agent.pos;
+        const [nx,ny] = addDir([x,y], agent.dir, 1);
+        moveTo(nx,ny);
+      }
+
+      function turnLeft(){ if(!alive) return; setAgent(a=>({...a, dir:(a.dir+3)%4})); setMessage("Turned left."); }
+      function turnRight(){ if(!alive) return; setAgent(a=>({...a, dir:(a.dir+1)%4})); setMessage("Turned right."); }
+      function jump(){
+        if(!alive) return;
+        const [x,y] = agent.pos;
+        const [nx,ny] = addDir([x,y], agent.dir, 2);
+        if(!inBounds(nx,ny)){ setMessage("Jump failed: landing square off-grid."); return; }
+        moveTo(nx,ny); setMessage("Jumped (skipped one square).");
+      }
+
+      function grab(){
+        if(!alive) return;
+        const [x,y] = agent.pos;
+        const cell = grid[y][x];
+        if(cell.gold){
+          setHasGold(true);
+          setGrid(g => { const ng = g.map(row=>row.map(c=>({...c}))); ng[y][x].gold = false; return ng; });
+          setScore(s => s + 1000);
+          setMessage("Grabbed the gold! +1000");
+        } else setMessage("No gold here to grab.");
+      }
+
+      function shoot(){
+        if(!alive) return;
+        if(arrows <= 0){ setMessage("No arrows left!"); return; }
+        const [x,y] = agent.pos;
+        const [tx,ty] = addDir([x,y], agent.dir, 1);
+        setArrows(a => a - 1);
+        setMessage(`Shot into (${tx+1}, ${ty+1}).`);
+        if(!inBounds(tx,ty)) return;
+        revealCell(tx,ty);
+        const targetCell = grid[ty][tx];
+        if(targetCell.wumpus && wumpusAlive){
+          setGrid(g => { const ng = g.map(row=>row.map(c=>({...c}))); ng[ty][tx].wumpus = false; return ng; });
+          setWumpusAlive(false);
+          setMessage("You hear a dying howl — the Wumpus is dead!");
+        } else {
+          setMessage("Arrow missed.");
+        }
+      }
+
+      function resetWorld(){
+        const ng = placeFeaturesRandom(); // new random layout
+        setGrid(ng);
+        setAgent({ pos:[0,0], dir:0});
+        setScore(0); setAlive(true); setWumpusAlive(true); setArrows(1); setHasGold(false);
+        setMessage("World reset (new random layout).");
+        // reveal start
+        setTimeout(()=>revealCell(0,0), 0);
+      }
+
+      const s = sensorsAt(agent.pos);
+
+      function cellInner(x,y){
+        const cell = grid[y][x];
+        const [ax,ay] = agent.pos;
+        if(ax===x && ay===y){
+          const d = DIRS[agent.dir];
+          return d === "EAST" ? ">" : d === "WEST"? "<" : d === "NORTH" ? "^" : "v";
+        }
+        if(!cell.revealed) return "?";
+        if(cell.pit) return "P";
+        if(cell.wumpus) return "W";
+        if(cell.gold) return "G";
+        return ".";
+      }
+
+      return (
+        <div style={{display:"flex", gap:20}}>
+          <div className="board">
+            <div style={{marginBottom:8}} className="small">Board</div>
+            <div className="board-grid">
+              {/* display rows top-to-bottom y=3..0 */}
+              {[3,2,1,0].map(y => (
+                [0,1,2,3].map(x => {
+                  const revealed = grid[y][x].revealed;
+                  return <div key={`${x},${y}`} className={"cell " + (revealed ? "revealed" : "")}>
+                    {cellInner(x,y)}
+                  </div>;
+                })
+              ))}
+            </div>
+            <div className="legend small">Legend: ? = unrevealed, P = pit, W = wumpus, G = gold, &gt;/^/&lt;/v = agent</div>
+          </div>
+
+          <div className="controls">
+            <div style={{display:"flex", justifyContent:"space-between", alignItems:"center"}}>
+              <div>
+                <div style={{fontWeight:700}}>Sensors (adjacent)</div>
+                <div style={{marginTop:8}}>
+                  <span className={"sensor-badge " + (s.stench ? "sensor-stench" : "")}>Stench: {s.stench ? "Yes" : "No"}</span>
+                  <span className={"sensor-badge " + (s.breeze ? "sensor-breeze" : "")}>Breeze: {s.breeze ? "Yes" : "No"}</span>
+                  <span className={"sensor-badge " + (s.glitter ? "sensor-true" : "")}>Glitter: {s.glitter ? "Yes" : "No"}</span>
+                </div>
+                <div className="small" style={{marginTop:8}}>
+                  Position: ({agent.pos[0]+1}, {agent.pos[1]+1}) facing <strong>{DIRS[agent.dir]}</strong>
+                </div>
+              </div>
+              <div style={{textAlign:"right"}}>
+                <div>Score: <strong>{score}</strong></div>
+                <div>Arrows: <strong>{arrows}</strong></div>
+                <div>Alive: <strong>{alive ? "Yes" : "No"}</strong></div>
+                <div>Has gold: <strong>{hasGold ? "Yes" : "No"}</strong></div>
+              </div>
+            </div>
+
+            <div style={{marginTop:12}}>
+              <button className="btn" onClick={()=>forward()}>Forward</button>
+              <button className="btn" onClick={()=>turnLeft()}>Turn Left</button>
+              <button className="btn" onClick={()=>turnRight()}>Turn Right</button>
+              <button className="btn" onClick={()=>jump()}>Jump</button>
+              <button className="btn" onClick={()=>grab()}>Grab</button>
+              <button className="btn" onClick={()=>shoot()}>Shoot</button>
+              <button className="btn" onClick={()=>resetWorld()}>Reset</button>
+            </div>
+
+            <div className="status" style={{marginTop:10}}>
+              <div><strong>Message:</strong> {message}</div>
+              <div className="small" style={{marginTop:6}}>Note: Glitter, Breeze, and Stench are true when the respective object is in an adjacent cell (surrounding the object).</div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // mount
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<WumpusApp />);
+  </script>
+</body>
+</html>
